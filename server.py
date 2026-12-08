@@ -259,7 +259,7 @@ class Settings:
 
 settings = Settings()
 
-app = FastAPI(title="MiMo TTS Proxy", version="1.1.0")
+app = FastAPI(title="MiMo TTS Proxy", version="1.1.1")
 
 # ---------------------------------------------------------------------------
 # 音色注册表（本地持久化）

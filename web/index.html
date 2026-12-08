@@ -436,6 +436,7 @@
         toast("已从本机配置自动填入调用密钥", "ok");
         state.autoKey = false;
       }
+      return true;
     } catch (e) {
       if (e.status === 401) {
         const b = await bootstrapKey();
@@ -444,6 +445,11 @@
           state.autoKey = true;
           return loadSettings();
         }
+        if (b && b.proxy_api_key && b.proxy_api_key === state.key) {
+          // 密钥本来就是对的（例如刚填过），只是这次请求仍被拒：别再喊"请填密钥"
+          showBanner("err", "调用密钥被拒绝，请确认服务端密钥是否刚被修改");
+          return false;
+        }
         const hint = VIA_LOOPBACK
           ? "填的是网关自己的服务密钥（.env 里的 MIMO_PROXY_API_KEY，也就是发给调用方的那个），不是 MiMo 官方 Key。填一次就记在这个浏览器里。"
           : "你现在是通过局域网地址打开的，本机免填只对 127.0.0.1 生效。这里要填网关自己的服务密钥（.env 里的 MIMO_PROXY_API_KEY），不是 MiMo 官方 Key。";
@@ -451,6 +457,7 @@
       } else {
         showBanner("err", "读取设置失败：" + e.message);
       }
+      return false;
     }
   }
 
@@ -666,10 +673,29 @@ speech.stream_to_file(<span class="s">"out.wav"</span>)`;
     $("#proxyKey").value = key; $("#proxyKey").type = "text";
     toast("已生成，记得点「保存设置」", "ok");
   });
-  $("#keySaveMini").addEventListener("click", async () => {
-    state.keySet($("#keyInputMini").value.trim());
+  async function submitMiniKey() {
+    const v = $("#keyInputMini").value.trim();
+    if (!v) {
+      showBanner("err", "请先粘贴调用密钥");
+      $("#keyInputMini").focus();
+      return;
+    }
+    state.keySet(v);
     $("#keyInputMini").value = "";
-    await loadSettings(); await loadVoices(); await loadHealth();
+    const ok = await loadSettings();
+    if (ok) {
+      showBanner("", "");
+      toast("鉴权成功，已记住这次的密钥", "ok");
+    } else {
+      showBanner("err", "调用密钥不正确，请重新填写");
+      $("#keyInputMini").focus();
+    }
+    await loadVoices(); await loadHealth();
+  }
+
+  $("#keySaveMini").addEventListener("click", submitMiniKey);
+  $("#keyInputMini").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submitMiniKey(); }
   });
   $("#refreshVoices").addEventListener("click", loadVoices);
   $("#runTest").addEventListener("click", runTest);
