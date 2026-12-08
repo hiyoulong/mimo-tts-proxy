@@ -56,7 +56,11 @@ cp .env.example .env      # 填 MIMO_API_KEY，也可留空，启动后在页面
 
 `voice` 可填：本地音色 id/name、预置音色（`mimo_default`/`冰糖`/`茉莉`/`苏打`/`白桦`/`Mia`/`Chloe`/`Milo`/`Dean`）或自带 `data:` URI。
 
-`response_format`：`wav`/`pcm` 走 MiMo 原生，`mp3`/`opus`/`flac`/`aac` 由本地 ffmpeg 转码。风格控制用 `instructions`，或直接在文本里写 `(开心)` 这类音频标签。
+`response_format`：`wav`/`pcm` 走 MiMo 原生，`mp3`/`opus`/`flac`/`aac` 由本地 ffmpeg 转码。
+
+**ffmpeg 不用手动装**：`requirements.txt` 里的 `imageio-ffmpeg` 自带一份静态二进制，`pip install -r requirements.txt` 就够了（无需 root，Windows/Linux 通吃）。
+查找顺序：`MIMO_PROXY_FFMPEG` 指定的路径 → PATH 里的 `ffmpeg` → `imageio-ffmpeg` 自带的静态版；`GET /health` 里的 `ffmpeg_path` 会告诉你实际用的是哪一个。
+如果你更喜欢系统包管理器装的 ffmpeg，`apt install ffmpeg` 之类装上后会自动优先使用它。风格控制用 `instructions`，或直接在文本里写 `(开心)` 这类音频标签。
 
 **长文本**：代理是整段合成后一次性返回（上游一次性给 base64，无法真流式）。经 Cloudflare 反代时单请求上限约 100 秒，**超过 ~500 字的文本请由客户端按句切分、串行请求**；自建 nginx 反代请设置 `proxy_read_timeout 300s; proxy_buffering off;`。
 

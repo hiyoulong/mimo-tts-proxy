@@ -34,6 +34,20 @@ if errorlevel 1 (
   )
 )
 
+rem ffmpeg is a system binary; imageio-ffmpeg ships a static copy with the pip deps.
+where ffmpeg >nul 2>nul
+if errorlevel 1 (
+  "%PY%" -c "import imageio_ffmpeg" >nul 2>nul
+  if errorlevel 1 (
+    echo [warn] ffmpeg not found - only wav/pcm output will work.
+    echo        Install ffmpeg, or run: "%PY%" -m pip install imageio-ffmpeg
+  ) else (
+    echo ffmpeg: using the bundled imageio-ffmpeg binary
+  )
+) else (
+  echo ffmpeg: found in PATH
+)
+
 if not exist ".env" (
   copy ".env.example" ".env" >nul
   echo [3/3] Created .env - set the MiMo key in the web console after start.

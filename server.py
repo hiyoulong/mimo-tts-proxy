@@ -95,12 +95,26 @@ FFMPEG_CANDIDATES = tuple(c for c in (os.environ.get("MIMO_PROXY_FFMPEG"), "ffmp
 
 
 def _ffmpeg_bin() -> str:
+    """按顺序找 ffmpeg：显式配置 -> PATH -> imageio-ffmpeg 自带的静态二进制。"""
     import shutil
     for cand in FFMPEG_CANDIDATES:
         found = shutil.which(cand) if "/" not in cand else (cand if Path(cand).exists() else None)
         if found:
             return found
-    raise HTTPException(500, "服务端未找到 ffmpeg，无法输出 mp3/opus/flac/aac")
+    # pip 装的 imageio-ffmpeg 自带一份静态 ffmpeg，无需 root、无需系统包管理器
+    try:
+        import imageio_ffmpeg  # type: ignore
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            return exe
+    except Exception:
+        pass
+    raise HTTPException(
+        500,
+        "服务端未找到 ffmpeg，无法输出 mp3/opus/flac/aac。"
+        "请运行 pip install -r requirements.txt（含 imageio-ffmpeg），"
+        "或用 MIMO_PROXY_FFMPEG 指定 ffmpeg 路径。",
+    )
 
 
 def _ffmpeg_available() -> bool:
@@ -109,6 +123,13 @@ def _ffmpeg_available() -> bool:
         return True
     except HTTPException:
         return False
+
+
+def _ffmpeg_path() -> str:
+    try:
+        return _ffmpeg_bin()
+    except HTTPException:
+        return ""
 
 
 async def _transcode(wav: bytes, target: str) -> bytes:
@@ -420,6 +441,7 @@ async def health() -> dict[str, Any]:
         "upstream": settings.base_url,
         "auth": bool(settings.proxy_api_key),
         "ffmpeg": _ffmpeg_available(),
+        "ffmpeg_path": _ffmpeg_path(),
         "max_concurrency": settings.max_concurrency,
         "version": app.version,
     }

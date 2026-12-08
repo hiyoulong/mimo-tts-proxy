@@ -40,6 +40,18 @@ if ! "$PY" -c "import fastapi, uvicorn, httpx, multipart" >/dev/null 2>&1; then
   fi
 fi
 
+# ffmpeg 是系统级二进制，pip 装不了；requirements 里的 imageio-ffmpeg 自带静态版
+if command -v ffmpeg >/dev/null 2>&1; then
+  say "ffmpeg: $(command -v ffmpeg)"
+elif "$PY" -c "import imageio_ffmpeg" >/dev/null 2>&1; then
+  say "ffmpeg: 使用 imageio-ffmpeg 自带的静态二进制（系统未装 ffmpeg）"
+else
+  say "警告：未找到 ffmpeg，只能输出 wav/pcm。安装方法："
+  say "  Debian/Ubuntu: sudo apt-get install -y ffmpeg"
+  say "  RHEL/Fedora:   sudo dnf install -y ffmpeg"
+  say "  或直接: pip install imageio-ffmpeg"
+fi
+
 if [ ! -f .env ]; then
   cp .env.example .env
   say "已从 .env.example 生成 .env —— 现在可以在网页里填 MiMo Key，或编辑 .env"

@@ -4,3 +4,5 @@ uvicorn==0.56.0
 httpx==0.29.0
 pydantic==2.14.4
 python-multipart==0.0.34
+# 自带静态 ffmpeg 二进制，免 root 安装；系统已装 ffmpeg 时优先用系统的
+imageio-ffmpeg==0.6.0
