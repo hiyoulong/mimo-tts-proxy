@@ -1,0 +1,51 @@
+# 反代示例：把 https://tts.example.com 转到本机 127.0.0.1:8800
+#
+# 要点：
+#   - proxy_read_timeout 要放大：TTS 是整段合成，长文本可能要几十秒
+#   - 关闭 proxy_buffering：让音频边到边发，客户端不至于长时间空等
+#   - 放在 Cloudflare 后面时注意：CF 单请求上限约 100 秒，超长文本要客户端分段
+
+server {
+    listen 443 ssl http2;
+    server_name tts.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/tts.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/tts.example.com/privkey.pem;
+
+    client_max_body_size 20m;   # 上传音色样本（base64 后 ≤10MB，留余量）
+
+    location / {
+        proxy_pass http://127.0.0.1:8800;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 流式接口（/v1/chat/completions stream=true）
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_connect_timeout 30s;
+        proxy_send_timeout    300s;
+        proxy_read_timeout    300s;
+        proxy_buffering       off;
+        proxy_request_buffering off;
+    }
+}
+
+# 纯 HTTP 版本（前面有 Cloudflare 时可用它回源 80 端口）
+# server {
+#     listen 80;
+#     server_name tts.example.com;
+#     location / {
+#         proxy_pass http://127.0.0.1:8800;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_read_timeout 300s;
+#         proxy_buffering off;
+#     }
+# }

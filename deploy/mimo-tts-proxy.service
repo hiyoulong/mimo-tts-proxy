@@ -1,0 +1,24 @@
+[Unit]
+Description=MiMo TTS Proxy (OpenAI-compatible TTS gateway)
+Documentation=https://github.com/hiyoulong/mimo-tts-proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/mimo-tts-proxy
+Environment=HOME=/home/ubuntu
+Environment=LANG=C.UTF-8
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/mimo-tts-proxy/.venv/bin/python /home/ubuntu/mimo-tts-proxy/server.py
+Restart=on-failure
+RestartSec=3
+# SIGTERM 属于正常停止，不记为失败
+SuccessExitStatus=143
+TimeoutStopSec=30
+LimitNOFILE=65535
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
