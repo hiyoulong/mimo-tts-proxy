@@ -77,8 +77,10 @@ class Runner:
 
 
 def cli(argv: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
+    # mimoctl 强制 UTF-8 输出，Windows 默认 cp936 会解码失败，这里显式指定
     return subprocess.run([PY, str(ROOT / "mimoctl.py"), *argv], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
 
 
 def main() -> int:
