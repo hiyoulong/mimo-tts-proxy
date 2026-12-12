@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -74,6 +75,17 @@ class Runner:
         print(("  ✓ " if ok else "  ✗ ") + name + (f" — {detail}" if detail and not ok else ""))
         if not ok:
             self.failures.append(name)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """serve 会拉起子进程，跨平台连子进程一起杀掉。"""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except Exception:
+        proc.terminate()
 
 
 def cli(argv: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
@@ -240,6 +252,29 @@ def main() -> int:
         runner.case("注册表已清空",
                     json.loads((data_root / "voices.json").read_text(encoding="utf-8")) == {})
         runner.case("样本文件已删", not (data_root / "samples" / saved["file"]).exists())
+
+        print("\n== 13. mimoctl serve 能直接把服务跑起来 ==")
+        serve_port = free_port()
+        serve_env = tmp / "serve.env"
+        serve_env.write_text(
+            f"MIMO_API_KEY=test\nMIMO_PROXY_DATA_DIR={tmp / 'serve-data'}\n"
+            f"MIMO_PROXY_PORT={serve_port}\nMIMO_PROXY_HOST=127.0.0.1\n",
+            encoding="utf-8")
+        kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+              else {"start_new_session": True})
+        serve = subprocess.Popen([PY, "mimoctl.py", "serve", "--env-file", str(serve_env)],
+                                 cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+        alive = False
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{serve_port}/health", timeout=1).read()
+                alive = True
+                break
+            except Exception:
+                time.sleep(0.3)
+        runner.case("serve 起来后 /health 可达", alive)
+        kill_tree(serve)
+        serve.wait(timeout=15)
     finally:
         for p in procs:
             p.terminate()

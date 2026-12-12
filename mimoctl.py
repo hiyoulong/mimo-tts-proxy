@@ -631,53 +631,66 @@ def _banner(args) -> None:
     print("-" * 60)
 
 
+def cmd_serve(args) -> None:
+    """前台把服务跑起来（等价于 python server.py）；Ctrl+C 停下来回到菜单。"""
+    import subprocess
+
+    root = Path(__file__).resolve().parent
+    env = dict(os.environ)
+    if getattr(args, "env_file", None):
+        env["MIMO_PROXY_ENV_FILE"] = str(Path(args.env_file).resolve())
+    print("启动服务中… 这个窗口会一直刷日志，Ctrl+C 停下来回到菜单。\n")
+    try:
+        subprocess.call([sys.executable, str(root / "server.py")], cwd=str(root), env=env)
+    except KeyboardInterrupt:
+        pass
+    print("\n服务已停止。")
+
+
 def cmd_menu(args) -> None:
     global _MENU_ARGS
     _MENU_ARGS = args
     while True:
         _banner(args)
-        print("  1) 设置 MiMo 官方 Key（合成要用它）")
-        print("  2) 设置调用方 Key（别人调你的服务时用）")
-        print("  3) 修改上游地址 / 并发")
-        print("  4) 音色：查看列表")
-        print("  5) 音色：上传样本注册")
-        print("  6) 音色：删除")
-        print("  7) 调用信息（base_url / 模型 / 音色 / 密钥 / 示例）")
-        print("  8) 环境自检")
-        if os.name == "nt":
-            print("  s) 启动服务（另开一个窗口跑 start.bat）")
+        print("  1) 启动服务（前台运行，Ctrl+C 回到菜单）")
+        print("  2) 设置 MiMo 官方 Key（合成要用它）")
+        print("  3) 设置调用方 Key（别人调你的服务时用）")
+        print("  4) 修改上游地址 / 并发")
+        print("  5) 音色：查看列表")
+        print("  6) 音色：上传样本注册")
+        print("  7) 音色：删除")
+        print("  8) 调用信息（base_url / 模型 / 音色 / 密钥 / 示例）")
+        print("  9) 环境自检")
         print("  0) 退出")
-        choice = _ask("\n请选择 [0-8" + ("/s" if os.name == "nt" else "") + "]: ")
+        choice = _ask("\n请选择 [0-9]: ")
 
         if choice in ("0", "q", "Q", ""):
             if os.name == "nt":
-                print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
+                print("再见。下次双击 start.bat 继续。")
             else:
-                print("再见。改过配置记得重启服务：systemctl --user restart " + SERVICE_UNIT
-                      + "（或重跑 ./start.sh）")
+                print("再见。下次运行 ./start.sh 继续。")
             return
 
-        if os.name == "nt" and choice in ("s", "S"):
-            import subprocess
-            subprocess.Popen(["cmd", "/c", "start", "", "start.bat"], cwd=str(Path(__file__).parent))
-            print("已在新窗口启动服务。等它打出「Uvicorn running on ...」再回来操作。")
+        if choice == "1":
+            print()
+            _run(cmd_serve)
             _ask("\n回车返回菜单…")
             continue
 
-        if choice == "1":
+        if choice == "2":
             print("\n在 MiMo 平台的控制台里复制 API Key，粘贴到这里（输入内容会显示）。")
             value = _ask("MiMo Key: ")
             if value:
                 _run(cmd_key_set_mimo, value=value)
 
-        elif choice == "2":
+        elif choice == "3":
             print("\n调用方 Key 是给别的设备/应用调用这个代理时用的。")
             print("  回车 = 自动生成 32 位随机密钥（推荐）")
             print("  或直接粘贴一把你自己的")
             value = _ask("调用方 Key: ")
             _run(cmd_key_set_proxy, value=value or None)
 
-        elif choice == "3":
+        elif choice == "4":
             conf = read_config(args)
             print(f"\n当前上游：{conf.get('MIMO_BASE_URL') or DEFAULT_BASE_URL}")
             print("直接回车 = 不改上游，只改并发")
@@ -688,18 +701,18 @@ def cmd_menu(args) -> None:
             if conc.isdigit():
                 _run(cmd_concurrency, value=int(conc))
 
-        elif choice == "4":
+        elif choice == "5":
             print()
             _run(cmd_voices_list)
 
-        elif choice == "5":
+        elif choice == "6":
             print("\n把 mp3/wav 文件直接拖进这个窗口回车，或手打完整路径。")
             path = _ask("音频文件: ").strip('"')
             if path:
                 name = _ask("音色名字（回车 = 用自动 id）: ")
                 _run(cmd_voices_add, file=path, name=name or None)
 
-        elif choice == "6":
+        elif choice == "7":
             print()
             _run(cmd_voices_list)
             vid = _ask("\n要删除的音色 id（回车取消）: ")
@@ -709,11 +722,11 @@ def cmd_menu(args) -> None:
                 else:
                     print("已取消")
 
-        elif choice == "7":
+        elif choice == "8":
             print()
             _run(cmd_info, public_url=None, no_save=False)
 
-        elif choice == "8":
+        elif choice == "9":
             print()
             try:
                 cmd_doctor(_mk(args))
@@ -795,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
     inf.add_argument("--public-url", help="顺便记下公网 base_url，例如 https://tts.example.com/v1")
     inf.add_argument("--no-save", action="store_true", help="只打印，不写 call-info.txt")
     inf.set_defaults(func=cmd_info)
+    sub.add_parser("serve", parents=[common], help="前台启动服务（Ctrl+C 停止）").set_defaults(func=cmd_serve)
     sub.add_parser("doctor", parents=[common], help="环境自检").set_defaults(func=cmd_doctor)
     rr = sub.add_parser("restart", parents=[common], help="重启服务（systemd）")
     rr.add_argument("--unit", default=SERVICE_UNIT)

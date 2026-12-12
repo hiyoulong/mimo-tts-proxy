@@ -1,5 +1,8 @@
 @echo off
 rem ASCII-only on purpose: cmd.exe mangles UTF-8 Chinese inside .bat blocks.
+rem ONE entry point: prepares .venv + deps + .env, then opens the interactive menu.
+rem Menu item 1 starts the service in this window; Ctrl+C returns to the menu.
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 title MiMo TTS Proxy
@@ -7,7 +10,7 @@ title MiMo TTS Proxy
 set "PY=.venv\Scripts\python.exe"
 
 if not exist "%PY%" (
-  echo [1/3] Creating virtualenv .venv ...
+  echo [1/2] Creating virtualenv .venv ...
   where uv >nul 2>nul
   if not errorlevel 1 (
     uv venv .venv
@@ -19,49 +22,27 @@ if not exist "%PY%" (
 if not exist "%PY%" (
   echo.
   echo Failed to create virtualenv. Install Python 3.10+ and add it to PATH.
+  echo Download: https://www.python.org/downloads/windows/
   pause
   exit /b 1
 )
 
-"%PY%" -c "import fastapi, uvicorn, httpx, multipart" >nul 2>nul
+"%PY%" -c "import fastapi, uvicorn, httpx, multipart, imageio_ffmpeg" >nul 2>nul
 if errorlevel 1 (
-  echo [2/3] Installing dependencies ...
-  where uv >nul 2>nul
-  if not errorlevel 1 (
-    uv pip install --python "%PY%" -r requirements.txt
-  ) else (
-    "%PY%" -m pip install -q -r requirements.txt
-  )
-)
-
-rem ffmpeg is a system binary; imageio-ffmpeg ships a static copy with the pip deps.
-where ffmpeg >nul 2>nul
-if errorlevel 1 (
-  "%PY%" -c "import imageio_ffmpeg" >nul 2>nul
+  echo [2/2] Installing dependencies ...
+  "%PY%" -m pip install -q --disable-pip-version-check -r requirements.txt
+  "%PY%" -c "import fastapi, uvicorn, httpx, multipart, imageio_ffmpeg" >nul 2>nul
   if errorlevel 1 (
-    echo [warn] ffmpeg not found - only wav/pcm output will work.
-    echo        Install ffmpeg, or run: "%PY%" -m pip install imageio-ffmpeg
-  ) else (
-    echo ffmpeg: using the bundled imageio-ffmpeg binary
+    echo Default PyPI looks unreachable, retrying with the Tsinghua mirror ...
+    "%PY%" -m pip install -q --disable-pip-version-check -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
   )
-) else (
-  echo ffmpeg: found in PATH
 )
 
 if not exist ".env" (
   copy ".env.example" ".env" >nul
-  echo [3/3] Created .env - set the key with: .venv\Scripts\python mimoctl.py key set-mimo ^<KEY^>
+  echo Created .env - set the MiMo key from menu item 2.
 )
 
-rem .env may hold a Linux absolute path; use a relative dir on Windows.
-if not defined MIMO_PROXY_DATA_DIR set "MIMO_PROXY_DATA_DIR=./data"
-
+"%PY%" mimoctl.py menu
 echo.
-echo   MiMo TTS Proxy on http://127.0.0.1:8800  (API only - manage with mimoctl.py)
-echo   Stop: Ctrl+C
-echo.
-"%PY%" server.py
-
-echo.
-echo Server stopped.
 pause

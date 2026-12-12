@@ -17,30 +17,25 @@
 
 ## 快速开始
 
-**Windows：双击 `setup.bat` 就行**——第一次会自动建 `.venv`、装依赖（默认 PyPI 不通时自动切清华镜像），
-然后进入中文菜单：填 MiMo Key、生成调用方 Key、上传音色、测试、合成，全是数字选项，不用记命令。
-菜单里按 `s` 会另开一个窗口把服务跑起来，然后回来继续操作。
+**只有一个入口**：Windows 双击 `start.bat`，Linux/macOS 跑 `./start.sh`。第一次会自动建 `.venv`、
+装依赖（默认 PyPI 不通时自动切清华镜像）、从 `.env.example` 生成 `.env`，然后进同一个中文菜单：
 
-**Linux / macOS：`./setup.sh`**（等价于 Windows 的 `setup.bat`）——同样会自动建 `.venv`、装依赖、
-生成 `.env`，然后进同一个中文菜单。`./start.sh` 只负责把服务跑起来（前台阻塞）。
-
-```bash
-./setup.sh                # 配置：密钥 / 音色 / 调用信息 / 自检
-./start.sh                # 跑服务（Ctrl+C 停止）
-
-# 另开一个终端，做一次配置与自检
-python mimoctl.py doctor
-python mimoctl.py key set-mimo sk-xxxx        # 填 MiMo 官方 Key
-python mimoctl.py key set-proxy               # 生成调用方密钥（只打印一次）
-python mimoctl.py restart                     # 让新配置生效（systemd；Windows 就重启 start.bat）
-python mimoctl.py test                        # 花一次额度，验证整条链路
+```
+  1) 启动服务（前台运行，Ctrl+C 回到菜单）     ← 服务就是这个选项拉起的
+  2) 设置 MiMo 官方 Key          3) 设置调用方 Key
+  4) 修改上游地址 / 并发          5) 音色：查看列表
+  6) 音色：上传样本注册            7) 音色：删除
+  8) 调用信息（base_url/模型/音色/密钥/示例）
+  9) 环境自检                    0) 退出
 ```
 
-`start.sh` / `start.bat` 会自动建 `.venv`、装依赖、修正 data 目录，然后前台启动，Ctrl+C 停止。
-手动启动等价于 `.venv/bin/python server.py`（Windows：`.venv\Scripts\python.exe server.py`）。
+开机就用的顺序：双击脚本 → `2` 填 MiMo Key → `1` 启动服务（窗口留着就是服务在跑）→ 再开一个
+脚本窗口传音色、看调用信息。想后台常驻就用 `deploy/` 里的 systemd 单元。
 
-`.env` 启动时自动加载，环境变量优先于它。Windows 上如果 `.env` 里是 Linux 的绝对 data 路径
-（`MIMO_PROXY_DATA_DIR=/home/...`），启动脚本会自动换成 `./data`。
+不想要菜单也可以直接用命令（`.venv/bin/python mimoctl.py serve` 等价于 `python server.py`）。
+
+`.env` 启动时自动加载，环境变量优先于它。`MIMO_PROXY_DATA_DIR` 写相对路径时按 `.env` 所在目录解析，
+所以整个文件夹拷到 Windows / 别的机器上，音色库跟着走不用改配置（写了绝对路径就只能那台机器用）。
 
 ## 命令行（替代原来的 Web 界面）
 
@@ -64,7 +59,8 @@ python mimoctl.py test                        # 花一次额度，验证整条�
 | `python mimoctl.py say "文本" [-v 音色] [-f mp3] [-o 文件]` | 命令行合成到文件 |
 | `python mimoctl.py info` | 打印调用信息：base_url（本机/局域网/公网）、模型、可用音色、密钥、curl 与 SDK 示例（存 `call-info.txt`，已 gitignore） |
 | `python mimoctl.py doctor` | 环境自检（没配 key、没重启、ffmpeg 缺失都会点出来） |
-| `python mimoctl.py menu` | 交互菜单（Windows 双击 `setup.bat` 就是它） |
+| `python mimoctl.py menu` | 交互菜单（`./start.sh` / 双击 `start.bat` 就是它） |
+| `python mimoctl.py serve` | 前台把服务跑起来（菜单里选 1 也是它） |
 | `python mimoctl.py restart` | 尽力重启（systemd user unit） |
 
 通用参数：`-u/--url` 指定服务地址（默认 `http://127.0.0.1:<端口>`），`--env-file` 指定别的 `.env`。
