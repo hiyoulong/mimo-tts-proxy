@@ -17,6 +17,10 @@
 
 ## 快速开始
 
+**Windows：双击 `setup.bat` 就行**——第一次会自动建 `.venv`、装依赖（默认 PyPI 不通时自动切清华镜像），
+然后进入中文菜单：填 MiMo Key、生成调用方 Key、上传音色、测试、合成，全是数字选项，不用记命令。
+菜单里按 `s` 会另开一个窗口把服务跑起来，然后回来继续操作。
+
 ```bash
 cp .env.example .env      # 填 MIMO_API_KEY（或者先留空，起来后用 CLI 填）
 ./start.sh                # Windows：双击 start.bat，或 cmd 里跑 start.bat
@@ -56,6 +60,7 @@ python mimoctl.py test                        # 花一次额度，验证整条�
 | `python mimoctl.py test` | 用一次最小合成验证上游 key |
 | `python mimoctl.py say "文本" [-v 音色] [-f mp3] [-o 文件]` | 命令行合成到文件 |
 | `python mimoctl.py doctor` | 环境自检（没配 key、没重启、ffmpeg 缺失都会点出来） |
+| `python mimoctl.py menu` | 交互菜单（Windows 双击 `setup.bat` 就是它） |
 | `python mimoctl.py restart` | 尽力重启（systemd user unit） |
 
 通用参数：`-u/--url` 指定服务地址（默认 `http://127.0.0.1:<端口>`），`--env-file` 指定别的 `.env`。
