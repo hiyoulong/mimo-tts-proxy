@@ -221,6 +221,25 @@ def main() -> int:
         code = conn.getresponse().status
         conn.close()
         runner.case("413 命中上限", code == 413, str(code))
+
+        print("\n== 12. 服务停掉后，音色库照样能查看/上传/删除 ==")
+        procs[1].terminate()
+        procs[1].wait(timeout=15)
+        offline = ["--env-file", str(env_file), "--url", "http://127.0.0.1:1"]  # 指向没人监听的端口
+        data_root = Path(data_dir)
+        r = cli(["voices", "add", str(wav), "离线音色", *offline])
+        runner.case("离线 add 成功", r.returncode == 0 and "已注册音色" in r.stdout, r.stdout + r.stderr)
+        reg = json.loads((data_root / "voices.json").read_text(encoding="utf-8"))
+        runner.case("注册表已落盘", len(reg) == 1, str(reg))
+        saved = list(reg.values())[0]
+        runner.case("样本文件已落盘", (data_root / "samples" / saved["file"]).exists())
+        r = cli(["voices", "list", *offline])
+        runner.case("离线 list 能看到", "离线音色" in r.stdout, r.stdout)
+        r = cli(["voices", "rm", saved["id"], *offline])
+        runner.case("离线 rm 成功", r.returncode == 0, r.stdout + r.stderr)
+        runner.case("注册表已清空",
+                    json.loads((data_root / "voices.json").read_text(encoding="utf-8")) == {})
+        runner.case("样本文件已删", not (data_root / "samples" / saved["file"]).exists())
     finally:
         for p in procs:
             p.terminate()

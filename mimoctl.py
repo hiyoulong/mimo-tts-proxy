@@ -35,6 +35,7 @@ from pathlib import Path
 
 import mimoenv
 from upstream import validate_url
+from voicestore import StoreError, VoiceRegistry
 
 VERSION = "1.2.0"
 DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
@@ -70,6 +71,17 @@ def env_path(args) -> Path:
 
 def read_config(args) -> dict[str, str]:
     return mimoenv.read(env_path(args))
+
+
+def data_dir(args, conf: dict[str, str]) -> Path:
+    """音色库目录：相对路径按 .env 所在目录解析（服务端是相对工作目录，标准布局下一致）。"""
+    raw = conf.get("MIMO_PROXY_DATA_DIR") or "./data"
+    path = Path(raw)
+    return path if path.is_absolute() else env_path(args).parent / path
+
+
+def registry(args) -> VoiceRegistry:
+    return VoiceRegistry(data_dir(args, read_config(args)))
 
 
 def service_url(args, conf: dict[str, str]) -> str:
@@ -278,14 +290,19 @@ def cmd_concurrency(args) -> None:
 
 
 def cmd_voices_list(args) -> None:
-    import httpx
-
     conf = read_config(args)
-    try:
-        with client(args, conf) as c:
-            data = c.get("/voices").json().get("data", [])
-    except Exception as exc:
-        die(api_error(exc))
+    if probe_health(args) is None:
+        try:
+            data = registry(args).list()
+        except StoreError as exc:
+            die(str(exc))
+        print("（服务没在跑，直接读本地音色库）")
+    else:
+        try:
+            with client(args, conf) as c:
+                data = c.get("/voices").json().get("data", [])
+        except Exception as exc:
+            die(api_error(exc))
     if not data:
         print("还没有音色。加一个：python mimoctl.py voices add dfy.mp3 大肥鱼")
     else:
@@ -307,28 +324,42 @@ def cmd_voices_add(args) -> None:
     if not path.is_file():
         die(f"找不到文件：{path}")
     conf = read_config(args)
-    mime = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
-    try:
-        with client(args, conf) as c:
-            with path.open("rb") as fh:
-                r = c.post("/voices", files={"file": (path.name, fh, mime)},
-                           data={"name": args.name} if args.name else None)
-            r.raise_for_status()
-            entry = r.json()
-    except Exception as exc:
-        die(api_error(exc))
+    if probe_health(args) is None:
+        try:
+            entry = registry(args).add_file(path, args.name)
+        except StoreError as exc:
+            die(str(exc))
+        print("（服务没在跑，已直接写入本地音色库，下次启动服务即生效）")
+    else:
+        mime = "audio/wav" if path.suffix.lower() == ".wav" else "audio/mpeg"
+        try:
+            with client(args, conf) as c:
+                with path.open("rb") as fh:
+                    r = c.post("/voices", files={"file": (path.name, fh, mime)},
+                               data={"name": args.name} if args.name else None)
+                r.raise_for_status()
+                entry = r.json()
+        except Exception as exc:
+            die(api_error(exc))
     ok(f"已注册音色 {entry['name']}  ({entry['id']}, {fmt_size(entry['bytes'])})")
     print(f"  调用时 voice 填：{entry['name']}   或   {entry['id']}")
 
 
 def cmd_voices_rm(args) -> None:
     conf = read_config(args)
-    try:
-        with client(args, conf) as c:
-            r = c.delete(f"/voices/{args.voice_id}")
-            r.raise_for_status()
-    except Exception as exc:
-        die(api_error(exc))
+    if probe_health(args) is None:
+        try:
+            registry(args).delete(args.voice_id)
+        except StoreError as exc:
+            die(str(exc))
+        print("（服务没在跑，已直接从本地音色库删除）")
+    else:
+        try:
+            with client(args, conf) as c:
+                r = c.delete(f"/voices/{args.voice_id}")
+                r.raise_for_status()
+        except Exception as exc:
+            die(api_error(exc))
     ok(f"已删除 {args.voice_id}")
 
 
@@ -501,7 +532,7 @@ def cmd_menu(args) -> None:
         print("  1) 设置 MiMo 官方 Key（合成要用它）")
         print("  2) 设置调用方 Key（别人调你的服务时用）")
         print("  3) 修改上游地址 / 并发")
-        print("  4) 音色：查看列表")
+        print("  4) 音色：查看列表（不需要服务在跑）")
         print("  5) 音色：上传样本注册")
         print("  6) 音色：删除")
         print("  7) 测试：能不能合成（花一次额度）")
@@ -523,9 +554,9 @@ def cmd_menu(args) -> None:
             _ask("\n回车返回菜单…")
             continue
 
-        # 音色管理 / 测试 / 合成都要先有服务在跑
-        if choice in ("4", "5", "6", "7", "8") and probe_health(args) is None:
-            print("\n服务没在运行，这几项要先起服务：")
+        # 测试和合成要真的打上游，必须先有服务在跑；音色管理不走网络，无需服务
+        if choice in ("7", "8") and probe_health(args) is None:
+            print("\n这一项要先起服务（它要真的调用上游）：")
             print("  Windows：双击 start.bat（或按 s 让我帮你开一个窗口）")
             print("  Linux：  ./start.sh   或   systemctl --user start " + SERVICE_UNIT)
             _ask("\n回车返回菜单…")

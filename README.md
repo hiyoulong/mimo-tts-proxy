@@ -54,9 +54,9 @@ python mimoctl.py test                        # 花一次额度，验证整条�
 | `python mimoctl.py upstream show` | 查看上游与白名单 |
 | `python mimoctl.py upstream set <URL> [--allow-host HOST]` | 改上游（默认只允许官方域名） |
 | `python mimoctl.py concurrency [N]` | 查看/设置上游并发 |
-| `python mimoctl.py voices list` | 列出音色 |
-| `python mimoctl.py voices add <文件> [名称]` | 上传样本注册音色 |
-| `python mimoctl.py voices rm <ID>` | 删除音色与样本 |
+| `python mimoctl.py voices list` | 列出音色（服务没跑也能用） |
+| `python mimoctl.py voices add <文件> [名称]` | 上传样本注册音色（服务没跑也能用） |
+| `python mimoctl.py voices rm <ID>` | 删除音色与样本（服务没跑也能用） |
 | `python mimoctl.py test` | 用一次最小合成验证上游 key |
 | `python mimoctl.py say "文本" [-v 音色] [-f mp3] [-o 文件]` | 命令行合成到文件 |
 | `python mimoctl.py doctor` | 环境自检（没配 key、没重启、ffmpeg 缺失都会点出来） |
@@ -64,6 +64,10 @@ python mimoctl.py test                        # 花一次额度，验证整条�
 | `python mimoctl.py restart` | 尽力重启（systemd user unit） |
 
 通用参数：`-u/--url` 指定服务地址（默认 `http://127.0.0.1:<端口>`），`--env-file` 指定别的 `.env`。
+
+**音色管理不依赖服务**：音色库就是 `data/voices.json` + `data/samples/` 两个文件，CLI 和服务共用同一份
+`voicestore.py`。服务在跑时 CLI 走 HTTP（立刻生效、内存缓存同步）；服务没跑时 CLI 直接读写文件，
+下次启动自然读到。`test` 和 `say` 是真的要打上游，才必须先把服务起来。
 
 ## 安全提示（务必读）
 

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import os
 import re
 import secrets
@@ -39,6 +38,14 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 import mimoenv  # 同目录模块：.env 读写
+from voicestore import (  # 同目录模块：音色库文件层，CLI 共用
+    ALLOWED_MIME,
+    MAX_B64_LEN,
+    MAX_SAMPLE_BYTES,
+    StoreError,
+    VoiceRegistry,
+    sniff_audio_mime,
+)
 
 # ---------------------------------------------------------------------------
 # 配置
@@ -55,12 +62,6 @@ from upstream import validate_url as validate_base_url
 
 
 DATA_DIR = Path(os.environ.get("MIMO_PROXY_DATA_DIR", "./data"))
-SAMPLES_DIR = DATA_DIR / "samples"
-REGISTRY_FILE = DATA_DIR / "voices.json"
-
-# MiMo 文档允许的样本 MIME
-ALLOWED_MIME = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav"}
-MIME_EXT = {"audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}
 # 对外返回格式。MiMo 上游只输出 wav/pcm16，其余格式在本地用 ffmpeg 从 wav 转码。
 UPSTREAM_FORMATS = {"wav": "wav", "pcm": "pcm16", "pcm16": "pcm16"}
 FFMPEG_CODECS = {
@@ -127,25 +128,6 @@ async def _transcode(wav: bytes, target: str) -> bytes:
     if proc.returncode != 0 or not out:
         raise HTTPException(502, f"ffmpeg 转码 {target} 失败: {err.decode()[:200]}")
     return out
-
-
-MAX_B64_LEN = 10 * 1024 * 1024  # 文档：base64 字符串不超过 10MB
-MAX_SAMPLE_BYTES = MAX_B64_LEN * 3 // 4  # base64 膨胀 4/3，反过来算原始字节上限
-
-
-def sniff_audio_mime(raw: bytes) -> Optional[str]:
-    """按文件头判断真实类型，只认 wav 与 mp3。
-
-    以前只看客户端给的 Content-Type，把一个 .html 改名成 evil.mp3 也能入库。
-    现在以字节为准：RIFF....WAVE / ID3 或 MPEG 帧同步头。
-    """
-    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
-        return "audio/wav"
-    if raw[:3] == b"ID3":
-        return "audio/mpeg"
-    if len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0:
-        return "audio/mpeg"
-    return None
 
 
 async def _read_upload_limited(file: UploadFile, limit: int) -> bytes:
@@ -225,81 +207,49 @@ async def limit_request_body(request: Request, call_next):
 
 
 class VoiceStore:
+    """服务侧的音色库：文件操作全交给 voicestore.VoiceRegistry，
+    这里只负责 asyncio 锁和「id → data URI」的缓存。"""
+
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._cache: dict[str, str] = {}  # id -> data uri
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
-        self._voices: dict[str, dict[str, Any]] = {}
-        if REGISTRY_FILE.exists():
-            self._voices = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
-
-    def _save(self) -> None:
-        tmp = REGISTRY_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._voices, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(REGISTRY_FILE)
+        self._reg = VoiceRegistry(DATA_DIR)
 
     async def add(self, name: Optional[str], mime: str, b64: str) -> dict[str, Any]:
-        if len(b64) > MAX_B64_LEN:
-            raise HTTPException(400, "音频样本 base64 超过 10MB 限制")
-        try:
-            raw = base64.b64decode(b64, validate=True)
-        except Exception:
-            raise HTTPException(400, "音频 base64 解码失败")
-        if not raw:
-            raise HTTPException(400, "音频内容为空")
-        sniffed = sniff_audio_mime(raw)
-        if sniffed is None:
-            raise HTTPException(400, "文件头不是有效的 wav/mp3 音频，已拒绝（本接口只收真人声音样本）")
-        mime = sniffed  # 以真实字节为准，忽略调用方声明的类型
         async with self._lock:
-            vid = f"v_{secrets.token_hex(6)}"
-            ext = MIME_EXT[mime]
-            path = SAMPLES_DIR / f"{vid}.{ext}"
-            path.write_bytes(raw)
-            entry = {
-                "id": vid,
-                "name": (name or vid).strip(),
-                "mime_type": "audio/mpeg" if ext == "mp3" else "audio/wav",
-                "file": path.name,
-                "bytes": len(raw),
-                "created_at": int(time.time()),
-            }
-            self._voices[vid] = entry
-            self._cache[vid] = f"data:{entry['mime_type']};base64,{b64}"
-            self._save()
+            try:
+                entry = self._reg.add(name, mime, b64)
+            except StoreError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            self._cache[entry["id"]] = self._reg.data_uri(entry)
             return entry
 
     def find(self, ref: str) -> Optional[dict[str, Any]]:
         """按 id 或 name 查找音色。"""
-        if ref in self._voices:
-            return self._voices[ref]
-        for v in self._voices.values():
-            if v["name"] == ref:
-                return v
-        return None
+        return self._reg.find(ref)
 
     async def data_uri(self, entry: dict[str, Any]) -> str:
         vid = entry["id"]
         cached = self._cache.get(vid)
         if cached:
             return cached
-        raw = (SAMPLES_DIR / entry["file"]).read_bytes()
-        uri = f"data:{entry['mime_type']};base64,{base64.b64encode(raw).decode()}"
+        try:
+            uri = self._reg.data_uri(entry)
+        except StoreError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         self._cache[vid] = uri
         return uri
 
     async def delete(self, vid: str) -> None:
         async with self._lock:
-            entry = self._voices.pop(vid, None)
-            if entry is None:
-                raise HTTPException(404, f"音色不存在: {vid}")
-            (SAMPLES_DIR / entry["file"]).unlink(missing_ok=True)
+            try:
+                self._reg.delete(vid)
+            except StoreError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
             self._cache.pop(vid, None)
-            self._save()
 
     def list(self) -> list[dict[str, Any]]:
-        return sorted(self._voices.values(), key=lambda v: v["created_at"])
+        return self._reg.list()
 
 
 store = VoiceStore()
