@@ -275,6 +275,41 @@ def main() -> int:
         runner.case("serve 起来后 /health 可达", alive)
         kill_tree(serve)
         serve.wait(timeout=15)
+
+        if os.name != "nt":  # 只有 POSIX 能可靠地把 SIGINT 发给整个进程组
+            print("\n== 14. 菜单里启动服务后按 Ctrl+C 应直接退出，不回菜单 ==")
+            menu_port = free_port()
+            menu_env = tmp / "menu.env"
+            menu_env.write_text(
+                f"MIMO_API_KEY=test\nMIMO_PROXY_DATA_DIR={tmp / 'menu-data'}\n"
+                f"MIMO_PROXY_PORT={menu_port}\nMIMO_PROXY_HOST=127.0.0.1\n",
+                encoding="utf-8")
+            menu = subprocess.Popen([PY, "mimoctl.py", "menu", "--env-file", str(menu_env)],
+                                    cwd=str(ROOT), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    start_new_session=True)
+            assert menu.stdin is not None
+            menu.stdin.write("1\n")
+            menu.stdin.flush()
+            started = False
+            for _ in range(50):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{menu_port}/health", timeout=1).read()
+                    started = True
+                    break
+                except Exception:
+                    time.sleep(0.3)
+            runner.case("菜单 1) 确实把服务拉起来了", started)
+            os.killpg(os.getpgid(menu.pid), signal.SIGINT)
+            try:
+                out, _ = menu.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                kill_tree(menu)
+                out = ""
+            tail = (out or "").split("服务已停止")[-1]
+            runner.case("Ctrl+C 后进程退出", menu.returncode is not None)
+            runner.case("没有退回到菜单", "请选择" not in tail, tail[-120:])
     finally:
         for p in procs:
             p.terminate()

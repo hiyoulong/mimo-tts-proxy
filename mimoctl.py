@@ -58,7 +58,7 @@ def _utf8_stdout() -> None:
     """Windows 控制台默认 GBK，中文输出会直接抛 UnicodeEncodeError。"""
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)  # type: ignore[attr-defined]
         except Exception:
             pass
 
@@ -639,7 +639,7 @@ def cmd_serve(args) -> None:
     env = dict(os.environ)
     if getattr(args, "env_file", None):
         env["MIMO_PROXY_ENV_FILE"] = str(Path(args.env_file).resolve())
-    print("启动服务中… 这个窗口会一直刷日志，Ctrl+C 停下来回到菜单。\n")
+    print("启动服务中… 这个窗口会一直刷日志；Ctrl+C 停止服务并退出。\n", flush=True)
     try:
         subprocess.call([sys.executable, str(root / "server.py")], cwd=str(root), env=env)
     except KeyboardInterrupt:
@@ -652,7 +652,7 @@ def cmd_menu(args) -> None:
     _MENU_ARGS = args
     while True:
         _banner(args)
-        print("  1) 启动服务（前台运行，Ctrl+C 回到菜单）")
+        print("  1) 启动服务（前台运行，Ctrl+C 停止并退出）")
         print("  2) 设置 MiMo 官方 Key（合成要用它）")
         print("  3) 设置调用方 Key（别人调你的服务时用）")
         print("  4) 修改上游地址 / 并发")
@@ -674,8 +674,9 @@ def cmd_menu(args) -> None:
         if choice == "1":
             print()
             _run(cmd_serve)
-            _ask("\n回车返回菜单…")
-            continue
+            # Ctrl+C 停掉服务后直接退出，跟直接跑 server.py 的手感一致；
+            # 想继续配置就重新运行 start.sh / 双击 start.bat。
+            return
 
         if choice == "2":
             print("\n在 MiMo 平台的控制台里复制 API Key，粘贴到这里（输入内容会显示）。")
