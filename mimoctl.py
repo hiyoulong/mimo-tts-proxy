@@ -612,8 +612,15 @@ def _banner(args) -> None:
     health = probe_health(args)
     if health:
         state = f"运行中 v{health.get('version')}，音色 {health.get('voices')} 个"
+        # 端口上可能跑的是另一份实例（比如同时 clone 了两份）：音色数对不上就提醒
+        try:
+            local = len(registry(args).list())
+        except Exception:
+            local = None
+        if local is not None and local != health.get("voices"):
+            state += f"  ⚠ 本目录音色库是 {local} 个，端口上可能是另一份实例"
     else:
-        state = "未运行（配好后双击 start.bat 启动）"
+        state = "未运行（配好后用 start.sh / start.bat 启动）"
     print("\n" + "=" * 60)
     print(f"  MiMo TTS Proxy 控制台 v{VERSION}")
     print("=" * 60)
@@ -643,7 +650,11 @@ def cmd_menu(args) -> None:
         choice = _ask("\n请选择 [0-8" + ("/s" if os.name == "nt" else "") + "]: ")
 
         if choice in ("0", "q", "Q", ""):
-            print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
+            if os.name == "nt":
+                print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
+            else:
+                print("再见。改过配置记得重启服务：systemctl --user restart " + SERVICE_UNIT
+                      + "（或重跑 ./start.sh）")
             return
 
         if os.name == "nt" and choice in ("s", "S"):

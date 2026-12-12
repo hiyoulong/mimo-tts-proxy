@@ -71,5 +71,6 @@ fi
 
 port="${MIMO_PROXY_PORT:-$(sed -n 's/^MIMO_PROXY_PORT=//p' .env 2>/dev/null | tr -d '"' | tail -1)}"
 port="${port:-8800}"
-say "服务 http://127.0.0.1:$port/v1 （只有 API，无 Web 界面；管理用 python mimoctl.py）  停止：Ctrl+C"
+say "服务 http://127.0.0.1:$port/v1 （只有 API，无 Web 界面）  停止：Ctrl+C"
+say "改配置 / 管音色 / 看调用信息：另开一个终端跑 ./setup.sh"
 exec "$PY" server.py

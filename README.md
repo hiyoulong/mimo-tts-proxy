@@ -21,9 +21,12 @@
 然后进入中文菜单：填 MiMo Key、生成调用方 Key、上传音色、测试、合成，全是数字选项，不用记命令。
 菜单里按 `s` 会另开一个窗口把服务跑起来，然后回来继续操作。
 
+**Linux / macOS：`./setup.sh`**（等价于 Windows 的 `setup.bat`）——同样会自动建 `.venv`、装依赖、
+生成 `.env`，然后进同一个中文菜单。`./start.sh` 只负责把服务跑起来（前台阻塞）。
+
 ```bash
-cp .env.example .env      # 填 MIMO_API_KEY（或者先留空，起来后用 CLI 填）
-./start.sh                # Windows：双击 start.bat，或 cmd 里跑 start.bat
+./setup.sh                # 配置：密钥 / 音色 / 调用信息 / 自检
+./start.sh                # 跑服务（Ctrl+C 停止）
 
 # 另开一个终端，做一次配置与自检
 python mimoctl.py doctor
