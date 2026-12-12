@@ -356,8 +356,10 @@ def cmd_say(args) -> None:
     fmt = (args.format or "mp3").lower()
     out = Path(args.out or f"mimo_out.{fmt}")
     conf = read_config(args)
-    payload = {"model": "mimo-v2.5-tts-voiceclone" if (args.voice or "") not in PRESETS else "mimo-v2.5-tts",
-               "input": text, "voice": args.voice or "mimo_default", "response_format": fmt}
+    voice = args.voice or "mimo_default"
+    # 预置音色走 tts 模型，本地克隆音色走 voiceclone（voiceclone 只吃 data URL）
+    payload = {"model": "mimo-v2.5-tts" if voice in PRESETS else "mimo-v2.5-tts-voiceclone",
+               "input": text, "voice": voice, "response_format": fmt}
     if args.instructions:
         payload["instructions"] = args.instructions
     try:

@@ -170,6 +170,10 @@ def main() -> int:
                     r.stdout + r.stderr)
         r = cli(["test", *common])
         runner.case("test 连通性", r.returncode == 0 and "整条链路可用" in r.stdout, r.stdout + r.stderr)
+        preset_out = tmp / "preset.mp3"
+        r = cli(["say", "预置音色也要能直接用。", "-o", str(preset_out), *common])
+        runner.case("say 默认音色（tts 模型）", r.returncode == 0 and preset_out.exists(),
+                    r.stdout + r.stderr)
 
         print("\n== 7. 删除音色（在改 key 之前，服务仍用旧 key）==")
         if vid:
