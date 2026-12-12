@@ -532,16 +532,14 @@ def cmd_menu(args) -> None:
         print("  1) 设置 MiMo 官方 Key（合成要用它）")
         print("  2) 设置调用方 Key（别人调你的服务时用）")
         print("  3) 修改上游地址 / 并发")
-        print("  4) 音色：查看列表（不需要服务在跑）")
+        print("  4) 音色：查看列表")
         print("  5) 音色：上传样本注册")
         print("  6) 音色：删除")
-        print("  7) 测试：能不能合成（花一次额度）")
-        print("  8) 合成一段语音到文件")
-        print("  9) 环境自检")
+        print("  7) 环境自检")
         if os.name == "nt":
             print("  s) 启动服务（另开一个窗口跑 start.bat）")
         print("  0) 退出")
-        choice = _ask("\n请选择 [0-9]: ")
+        choice = _ask("\n请选择 [0-7" + ("/s" if os.name == "nt" else "") + "]: ")
 
         if choice in ("0", "q", "Q", ""):
             print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
@@ -551,14 +549,6 @@ def cmd_menu(args) -> None:
             import subprocess
             subprocess.Popen(["cmd", "/c", "start", "", "start.bat"], cwd=str(Path(__file__).parent))
             print("已在新窗口启动服务。等它打出「Uvicorn running on ...」再回来操作。")
-            _ask("\n回车返回菜单…")
-            continue
-
-        # 测试和合成要真的打上游，必须先有服务在跑；音色管理不走网络，无需服务
-        if choice in ("7", "8") and probe_health(args) is None:
-            print("\n这一项要先起服务（它要真的调用上游）：")
-            print("  Windows：双击 start.bat（或按 s 让我帮你开一个窗口）")
-            print("  Linux：  ./start.sh   或   systemctl --user start " + SERVICE_UNIT)
             _ask("\n回车返回菜单…")
             continue
 
@@ -608,19 +598,6 @@ def cmd_menu(args) -> None:
                     print("已取消")
 
         elif choice == "7":
-            print()
-            _run(cmd_test, voice=None)
-
-        elif choice == "8":
-            text = _ask("\n要合成的文本: ")
-            if text:
-                voice = _ask("音色（回车 = mimo_default；也可填已注册的名字或 id）: ")
-                fmt = _ask("格式 mp3/wav（回车 = mp3）: ").lower() or "mp3"
-                out = _ask("保存到文件（回车 = mimo_out.<格式>）: ")
-                _run(cmd_say, text=text, voice=voice or None, format=fmt,
-                     out=out or None, instructions=None)
-
-        elif choice == "9":
             print()
             try:
                 cmd_doctor(_mk(args))
