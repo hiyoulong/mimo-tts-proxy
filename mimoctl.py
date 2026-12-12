@@ -40,6 +40,11 @@ from voicestore import StoreError, VoiceRegistry
 VERSION = "1.2.0"
 DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
 PRESETS = ["mimo_default", "冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"]
+MODELS = [
+    ("mimo-v2.5-tts-voiceclone", "克隆音色：voice 填本地音色 id 或名字"),
+    ("mimo-v2.5-tts", "预置音色：voice 填 mimo_default / 冰糖 / 茉莉 …"),
+    ("mimo-v2.5-tts-voicedesign", "文字描述生成音色（voice 填一段描述）"),
+]
 SERVICE_UNIT = "mimo-tts-proxy"
 _MENU_ARGS: argparse.Namespace | None = None
 
@@ -404,6 +409,101 @@ def cmd_say(args) -> None:
     ok(f"已生成 {out}（{fmt_size(out.stat().st_size)}, {fmt}）")
 
 
+def _lan_ip() -> str:
+    """取本机在局域网里的地址（UDP 连接不发包，只是问内核选了哪块网卡）。"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return ""
+    finally:
+        s.close()
+
+
+def cmd_info(args) -> None:
+    """打印调用方需要的全部信息：base_url、模型、音色、密钥、示例代码。"""
+    conf = read_config(args)
+    port = conf.get("MIMO_PROXY_PORT") or "8800"
+
+    if args.public_url:
+        write_conf(args, {"MIMO_PUBLIC_BASE_URL": args.public_url.rstrip("/")})
+        conf = read_config(args)
+        ok(f"公网地址已记入 {env_path(args)}：{args.public_url.rstrip('/')}")
+
+    local = f"http://127.0.0.1:{port}/v1"
+    lan_ip = _lan_ip()
+    lan = f"http://{lan_ip}:{port}/v1" if lan_ip else ""
+    public = (conf.get("MIMO_PUBLIC_BASE_URL") or "").rstrip("/")
+    key = conf.get("MIMO_PROXY_API_KEY") or ""
+
+    try:
+        voices = registry(args).list()
+    except Exception:
+        voices = []
+
+    lines: list[str] = []
+    add = lines.append
+    add("MiMo TTS Proxy 调用信息")
+    add("=" * 60)
+    add("base_url")
+    add(f"  本机    {local}")
+    if lan:
+        add(f"  局域网  {lan}")
+    if public:
+        add(f"  公网    {public}")
+    else:
+        add("  公网    （未设置；套了域名/反代时用：python mimoctl.py info --public-url https://你的域名/v1）")
+    add("")
+    add("鉴权")
+    if key:
+        add(f"  Authorization: Bearer {key}")
+        add(f"  或 OpenAI SDK 的 api_key 填：{key}")
+        add("  ⚠ 这是完整密钥，别贴到公开的地方；换密钥：python mimoctl.py key set-proxy")
+    else:
+        add("  未开启鉴权（能连上端口的人都能调用）→ python mimoctl.py key set-proxy")
+    add("")
+    add("模型（model 字段）")
+    for model, note in MODELS:
+        add(f"  {model:<28}{note}")
+    add("")
+    add("可用音色（voice 字段）")
+    add(f"  预置  {', '.join(PRESETS)}")
+    if voices:
+        add("  本地  " + "、".join(f"{v.get('name')} ({v.get('id')})" for v in voices))
+    else:
+        add("  本地  （还没有，菜单 5 上传一段 mp3/wav）")
+    add("")
+    add("示例")
+    shown_key = key or "任意"
+    target_url = public or lan or local
+    example_voice = voices[0].get("name") if voices else "mimo_default"
+    add("  curl " + target_url + "/audio/speech \\")
+    add('    -H "Authorization: Bearer ' + shown_key + '" -H "Content-Type: application/json" \\')
+    add('    -d \'{"model":"mimo-v2.5-tts-voiceclone","input":"\u4f60\u597d",'
+        '"voice":"' + example_voice + '","response_format":"mp3"}\' \\')
+    add("    -o hello.mp3")
+    add("")
+    add("  from openai import OpenAI")
+    add('  client = OpenAI(base_url="' + target_url + '", api_key="' + shown_key + '")')
+    add("  client.audio.speech.create(")
+    add('      model="mimo-v2.5-tts-voiceclone", voice="' + example_voice + '",')
+    add('      input="\u4f60\u597d\uff0c\u4e16\u754c", response_format="mp3").stream_to_file("out.mp3")')
+    add("")
+    add("音色管理 / 配置都在本机：python mimoctl.py menu（Windows 双击 setup.bat）")
+    text = "\n".join(lines)
+    print(text)
+
+    if not args.no_save:
+        target = env_path(args).parent / "call-info.txt"
+        try:
+            target.write_text(text + "\n", encoding="utf-8")
+            print(f"\n（已保存到 {target}）")
+        except OSError as exc:
+            print(f"\n（保存失败：{exc}）")
+
+
 def cmd_doctor(args) -> None:
     conf = read_config(args)
     problems = 0
@@ -535,11 +635,12 @@ def cmd_menu(args) -> None:
         print("  4) 音色：查看列表")
         print("  5) 音色：上传样本注册")
         print("  6) 音色：删除")
-        print("  7) 环境自检")
+        print("  7) 调用信息（base_url / 模型 / 音色 / 密钥 / 示例）")
+        print("  8) 环境自检")
         if os.name == "nt":
             print("  s) 启动服务（另开一个窗口跑 start.bat）")
         print("  0) 退出")
-        choice = _ask("\n请选择 [0-7" + ("/s" if os.name == "nt" else "") + "]: ")
+        choice = _ask("\n请选择 [0-8" + ("/s" if os.name == "nt" else "") + "]: ")
 
         if choice in ("0", "q", "Q", ""):
             print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
@@ -598,6 +699,10 @@ def cmd_menu(args) -> None:
                     print("已取消")
 
         elif choice == "7":
+            print()
+            _run(cmd_info, public_url=None, no_save=False)
+
+        elif choice == "8":
             print()
             try:
                 cmd_doctor(_mk(args))
@@ -675,6 +780,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_say)
 
     sub.add_parser("menu", parents=[common], help="交互菜单（Windows 上双击 setup.bat 就是它）").set_defaults(func=cmd_menu)
+    inf = sub.add_parser("info", parents=[common], help="打印调用信息（base_url / 模型 / 音色 / 密钥 / 示例）")
+    inf.add_argument("--public-url", help="顺便记下公网 base_url，例如 https://tts.example.com/v1")
+    inf.add_argument("--no-save", action="store_true", help="只打印，不写 call-info.txt")
+    inf.set_defaults(func=cmd_info)
     sub.add_parser("doctor", parents=[common], help="环境自检").set_defaults(func=cmd_doctor)
     rr = sub.add_parser("restart", parents=[common], help="重启服务（systemd）")
     rr.add_argument("--unit", default=SERVICE_UNIT)

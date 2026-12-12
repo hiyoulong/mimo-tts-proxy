@@ -59,6 +59,7 @@ python mimoctl.py test                        # 花一次额度，验证整条�
 | `python mimoctl.py voices rm <ID>` | 删除音色与样本（服务没跑也能用） |
 | `python mimoctl.py test` | 用一次最小合成验证上游 key |
 | `python mimoctl.py say "文本" [-v 音色] [-f mp3] [-o 文件]` | 命令行合成到文件 |
+| `python mimoctl.py info` | 打印调用信息：base_url（本机/局域网/公网）、模型、可用音色、密钥、curl 与 SDK 示例（存 `call-info.txt`，已 gitignore） |
 | `python mimoctl.py doctor` | 环境自检（没配 key、没重启、ffmpeg 缺失都会点出来） |
 | `python mimoctl.py menu` | 交互菜单（Windows 双击 `setup.bat` 就是它） |
 | `python mimoctl.py restart` | 尽力重启（systemd user unit） |
