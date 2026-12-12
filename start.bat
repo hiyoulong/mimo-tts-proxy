@@ -50,14 +50,14 @@ if errorlevel 1 (
 
 if not exist ".env" (
   copy ".env.example" ".env" >nul
-  echo [3/3] Created .env - set the MiMo key in the web console after start.
+  echo [3/3] Created .env - set the key with: .venv\Scripts\python mimoctl.py key set-mimo ^<KEY^>
 )
 
 rem .env may hold a Linux absolute path; use a relative dir on Windows.
 if not defined MIMO_PROXY_DATA_DIR set "MIMO_PROXY_DATA_DIR=./data"
 
 echo.
-echo   MiMo TTS console: http://127.0.0.1:8800/
+echo   MiMo TTS Proxy on http://127.0.0.1:8800  (API only - manage with mimoctl.py)
 echo   Stop: Ctrl+C
 echo.
 "%PY%" server.py

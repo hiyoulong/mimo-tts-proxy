@@ -54,7 +54,7 @@ fi
 
 if [ ! -f .env ]; then
   cp .env.example .env
-  say "已从 .env.example 生成 .env —— 现在可以在网页里填 MiMo Key，或编辑 .env"
+  say "已从 .env.example 生成 .env —— 用 python mimoctl.py key set-mimo <KEY> 填密钥，或直接编辑 .env"
 fi
 
 # .env 里若配的是别的系统上的绝对路径（例如 /home/xxx/data），本机跑会解析错目录
@@ -71,5 +71,5 @@ fi
 
 port="${MIMO_PROXY_PORT:-$(sed -n 's/^MIMO_PROXY_PORT=//p' .env 2>/dev/null | tr -d '"' | tail -1)}"
 port="${port:-8800}"
-say "控制台 http://127.0.0.1:$port/   停止：Ctrl+C"
+say "服务 http://127.0.0.1:$port/v1 （只有 API，无 Web 界面；管理用 python mimoctl.py）  停止：Ctrl+C"
 exec "$PY" server.py

@@ -5,16 +5,19 @@ MiMo 官方 `mimo-v2.5-tts-voiceclone` 不支持把克隆音色保存到云端�
 OpenAI 兼容接口（/v1/audio/speech、/v1/chat/completions），
 在转发时自动注入样本，调用方只需用普通 voice 名称即可。
 
-环境变量：
-  MIMO_API_KEY        MiMo 平台 API Key（必填，仅保存在本地服务端）
-  MIMO_BASE_URL       默认 https://api.xiaomimimo.com/v1
-  MIMO_PROXY_API_KEY  可选；设置后所有接口要求 Bearer 认证
-  MIMO_PROXY_DATA_DIR 默认 ./data
-  MIMO_PROXY_ENV_FILE 默认同目录 .env（Web 界面保存时写回这里）
-  MIMO_PROXY_FFMPEG   ffmpeg 路径（默认从 PATH 找，用于 mp3/opus/flac/aac 转码）
-  MIMO_PROXY_PORT     默认 8800
+本服务只提供 API，不带任何 Web 界面：
+配置、音色管理、连通性测试、命令行合成都走同目录的 mimoctl.py
+（`python mimoctl.py --help`）。
 
-Web 控制台：http://<host>:8800/ （改密钥、上传音色、在线合成试听）
+环境变量：
+  MIMO_API_KEY              MiMo 平台 API Key（必填，仅保存在本地服务端）
+  MIMO_BASE_URL             默认 https://api.xiaomimimo.com/v1
+  MIMO_ALLOWED_UPSTREAM_HOSTS  额外允许的上游主机名，逗号分隔（默认只允许 api.xiaomimimo.com）
+  MIMO_PROXY_API_KEY        可选；设置后所有接口要求 Bearer 认证
+  MIMO_PROXY_DATA_DIR       默认 ./data
+  MIMO_PROXY_ENV_FILE       默认同目录 .env（mimoctl.py 读写它）
+  MIMO_PROXY_FFMPEG         ffmpeg 路径（默认从 PATH 找，用于 mp3/opus/flac/aac 转码）
+  MIMO_PROXY_PORT           默认 8800
 """
 
 from __future__ import annotations
@@ -32,42 +35,24 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+
+import mimoenv  # 同目录模块：.env 读写
 
 # ---------------------------------------------------------------------------
 # 配置
 # ---------------------------------------------------------------------------
 
 DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
-# 密钥落盘文件：Web 界面保存后写回这里，systemd 的 EnvironmentFile 指向同一个文件
-ENV_FILE = Path(os.environ.get("MIMO_PROXY_ENV_FILE") or Path(__file__).with_name(".env"))
-WEB_DIR = Path(__file__).with_name("web")
+# 配置落盘文件：mimoctl.py 读写它，systemd 的 EnvironmentFile 也指向同一个文件
+ENV_FILE = mimoenv.env_file_path()
 
+mimoenv.load(ENV_FILE)
 
-def _load_env_file(path: Path) -> None:
-    """把 .env 读进 os.environ；已存在的环境变量优先（与 systemd 的 EnvironmentFile 一致）。
+# 上游白名单：只允许官方域名，其余需显式追加（实现见 upstream.py，CLI 共用）
+from upstream import validate_url as validate_base_url
 
-    这样直接 `python server.py` 也能用 Web 界面里保存过的密钥，不必依赖 systemd。
-    """
-    if not path.exists():
-        return
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, sep, val = line.partition("=")
-        if not sep:
-            continue
-        key, val = key.strip(), val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-            val = val[1:-1]
-        os.environ.setdefault(key, val)
-
-
-_load_env_file(ENV_FILE)
 
 DATA_DIR = Path(os.environ.get("MIMO_PROXY_DATA_DIR", "./data"))
 SAMPLES_DIR = DATA_DIR / "samples"
@@ -145,121 +130,94 @@ async def _transcode(wav: bytes, target: str) -> bytes:
 
 
 MAX_B64_LEN = 10 * 1024 * 1024  # 文档：base64 字符串不超过 10MB
+MAX_SAMPLE_BYTES = MAX_B64_LEN * 3 // 4  # base64 膨胀 4/3，反过来算原始字节上限
+
+
+def sniff_audio_mime(raw: bytes) -> Optional[str]:
+    """按文件头判断真实类型，只认 wav 与 mp3。
+
+    以前只看客户端给的 Content-Type，把一个 .html 改名成 evil.mp3 也能入库。
+    现在以字节为准：RIFF....WAVE / ID3 或 MPEG 帧同步头。
+    """
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        return "audio/wav"
+    if raw[:3] == b"ID3":
+        return "audio/mpeg"
+    if len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0:
+        return "audio/mpeg"
+    return None
+
+
+async def _read_upload_limited(file: UploadFile, limit: int) -> bytes:
+    """分块读上传内容，超限立刻放弃——不要先把 50MB 读进内存再判断。"""
+    declared = getattr(file, "size", None)
+    if isinstance(declared, int) and declared > limit:
+        raise HTTPException(400, f"音频样本超过 {limit // (1024 * 1024)}MB 上限")
+    buf = bytearray()
+    while True:
+        chunk = await file.read(256 * 1024)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise HTTPException(400, f"音频样本超过 {limit // (1024 * 1024)}MB 上限")
+    return bytes(buf)
+
 
 TTS_MODELS = ["mimo-v2.5-tts", "mimo-v2.5-tts-voicedesign", "mimo-v2.5-tts-voiceclone"]
 # MiMo 预置音色（voiceclone 模型不支持，但代理不做硬限制，由上游报错）
 PRESET_VOICES = {"mimo_default", "冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"}
 
 
-def _mask(secret: str) -> str:
-    """只回显尾 4 位，避免把密钥整串送到浏览器。"""
-    if not secret:
-        return ""
-    return "*" * 6 + secret[-4:] if len(secret) > 8 else "*" * len(secret)
-
-
-def _env_quote(value: str) -> str:
-    if value == "" or re.search(r"[\s#'\"]", value):
-        return '"' + value.replace('"', '\\"') + '"'
-    return value
-
-
-ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
-
-
 class Settings:
-    """运行时可改的配置：保存即写回 .env 并立刻生效（端口除外）。"""
+    """启动时从环境变量（含 .env）读一次的配置。
+
+    改配置不再有 HTTP 入口：用 `python mimoctl.py key/upstream/concurrency`
+    写回 .env，然后重启服务生效。
+    """
 
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
-        self.mimo_api_key = os.environ.get("MIMO_API_KEY", "")
-        self.proxy_api_key = os.environ.get("MIMO_PROXY_API_KEY", "")
-        self.base_url = (os.environ.get("MIMO_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.mimo_api_key = os.environ.get("MIMO_API_KEY", "").strip()
+        self.proxy_api_key = os.environ.get("MIMO_PROXY_API_KEY", "").strip()
+        try:
+            self.base_url = validate_base_url(os.environ.get("MIMO_BASE_URL") or DEFAULT_BASE_URL)
+        except ValueError as exc:
+            raise SystemExit(f"[配置错误] {exc}") from exc
         self.max_concurrency = max(1, int(os.environ.get("MIMO_MAX_CONCURRENCY") or 1))
         self.port = int(os.environ.get("MIMO_PROXY_PORT", "8800"))
         # 绑定地址：默认 0.0.0.0 保持向后兼容；只想本机访问就设 127.0.0.1
         self.host = (os.environ.get("MIMO_PROXY_HOST") or "0.0.0.0").strip() or "0.0.0.0"
 
-    def public(self) -> dict[str, Any]:
-        return {
-            "mimo_api_key": _mask(self.mimo_api_key),
-            "mimo_api_key_set": bool(self.mimo_api_key),
-            "proxy_api_key": _mask(self.proxy_api_key),
-            "proxy_api_key_set": bool(self.proxy_api_key),
-            "base_url": self.base_url,
-            "max_concurrency": self.max_concurrency,
-            "port": self.port,
-            "host": self.host,
-            "env_file": str(ENV_FILE),
-        }
-
-    def _render_env(self) -> str:
-        """在保留注释和其他变量的前提下，覆盖/补齐本服务管理的四项。"""
-        values = {
-            "MIMO_API_KEY": self.mimo_api_key,
-            "MIMO_PROXY_API_KEY": self.proxy_api_key,
-            "MIMO_BASE_URL": self.base_url,
-            "MIMO_MAX_CONCURRENCY": str(self.max_concurrency),
-        }
-        lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
-        seen: set[str] = set()
-        out: list[str] = []
-        for line in lines:
-            m = ENV_KEY_RE.match(line)
-            key = m.group(1) if m else None
-            if key in values:
-                seen.add(key)
-                if values[key] == "":
-                    continue  # 空密钥 = 不写该行（等于关闭鉴权）
-                out.append(f"{key}={_env_quote(values[key])}")
-            else:
-                out.append(line)
-        for key, val in values.items():
-            if key not in seen and val != "":
-                out.append(f"{key}={_env_quote(val)}")
-        return "\n".join(out).rstrip("\n") + "\n"
-
-    async def save(self, data: dict[str, Any]) -> None:
-        global UPSTREAM_SEM
-        async with self._lock:
-            if "mimo_api_key" in data:
-                self.mimo_api_key = str(data["mimo_api_key"] or "").strip()
-            if "proxy_api_key" in data:
-                self.proxy_api_key = str(data["proxy_api_key"] or "").strip()
-            if "base_url" in data:
-                base = str(data["base_url"] or "").strip().rstrip("/")
-                if base and not base.startswith(("http://", "https://")):
-                    raise HTTPException(400, "上游地址必须以 http:// 或 https:// 开头")
-                self.base_url = base or DEFAULT_BASE_URL
-            if data.get("max_concurrency") is not None:
-                try:
-                    self.max_concurrency = max(1, int(data["max_concurrency"]))
-                except (TypeError, ValueError):
-                    raise HTTPException(400, "并发数必须是正整数")
-            text = self._render_env()
-            tmp = ENV_FILE.with_suffix(".env.tmp")
-            try:
-                tmp.write_text(text, encoding="utf-8")
-                try:
-                    os.chmod(tmp, 0o600)
-                except OSError:
-                    pass  # Windows 上无 POSIX 权限位
-                tmp.replace(ENV_FILE)
-            except OSError as exc:
-                raise HTTPException(500, f"写入 {ENV_FILE} 失败，请检查目录权限：{exc}")
-            # 并发闸门按新值重建（对之后进来的请求生效）
-            UPSTREAM_SEM = asyncio.Semaphore(self.max_concurrency)
-            os.environ.update({
-                "MIMO_API_KEY": self.mimo_api_key,
-                "MIMO_PROXY_API_KEY": self.proxy_api_key,
-                "MIMO_BASE_URL": self.base_url,
-                "MIMO_MAX_CONCURRENCY": str(self.max_concurrency),
-            })
+    @property
+    def upstream_host(self) -> str:
+        return urlsplit(self.base_url).hostname or ""
 
 
 settings = Settings()
 
-app = FastAPI(title="MiMo TTS Proxy", version="1.1.1")
+app = FastAPI(
+    title="MiMo TTS Proxy",
+    version="1.2.0",
+    # 没有 Web 界面，也不再对外暴露接口清单：能省掉一轮「先扫路径再打点」
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+# 单请求体上限：音频样本 base64 后 10MB，留点余量给 multipart 边界与 JSON 包装
+MAX_REQUEST_BYTES = 12 * 1024 * 1024
+
+
+@app.middleware("http")
+async def limit_request_body(request: Request, call_next):
+    """在读进内存之前就挡掉超大请求（默认 nginx 会放到 50MB）。"""
+    raw = request.headers.get("content-length")
+    if raw and raw.isdigit() and int(raw) > MAX_REQUEST_BYTES:
+        return JSONResponse(
+            {"detail": f"请求体超过 {MAX_REQUEST_BYTES // (1024 * 1024)}MB 上限"}, status_code=413
+        )
+    return await call_next(request)
+
 
 # ---------------------------------------------------------------------------
 # 音色注册表（本地持久化）
@@ -282,16 +240,18 @@ class VoiceStore:
         tmp.replace(REGISTRY_FILE)
 
     async def add(self, name: Optional[str], mime: str, b64: str) -> dict[str, Any]:
-        if mime not in ALLOWED_MIME:
-            raise HTTPException(400, f"不支持的音频格式 {mime}，MiMo 仅接受 mp3/wav")
         if len(b64) > MAX_B64_LEN:
             raise HTTPException(400, "音频样本 base64 超过 10MB 限制")
         try:
-            raw = base64.b64decode(b64)
+            raw = base64.b64decode(b64, validate=True)
         except Exception:
             raise HTTPException(400, "音频 base64 解码失败")
         if not raw:
             raise HTTPException(400, "音频内容为空")
+        sniffed = sniff_audio_mime(raw)
+        if sniffed is None:
+            raise HTTPException(400, "文件头不是有效的 wav/mp3 音频，已拒绝（本接口只收真人声音样本）")
+        mime = sniffed  # 以真实字节为准，忽略调用方声明的类型
         async with self._lock:
             vid = f"v_{secrets.token_hex(6)}"
             ext = MIME_EXT[mime]
@@ -435,15 +395,15 @@ class SpeechRequest(BaseModel):
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    """免鉴权探针：只说「活着吗 / 几个音色 / 什么版本」，不暴露路径与密钥。"""
     return {
         "status": "ok",
+        "version": app.version,
         "voices": len(store.list()),
-        "upstream": settings.base_url,
         "auth": bool(settings.proxy_api_key),
         "ffmpeg": _ffmpeg_available(),
-        "ffmpeg_path": _ffmpeg_path(),
+        "upstream_host": settings.upstream_host,
         "max_concurrency": settings.max_concurrency,
-        "version": app.version,
     }
 
 
@@ -575,7 +535,6 @@ async def create_voice_multipart(
     name: Optional[str] = Form(None),
 ) -> JSONResponse:
     """上传音频样本注册克隆音色（multipart：file + 可选 name）。"""
-    raw = await file.read()
     mime = (file.content_type or "").split(";")[0].lower()
     if mime not in ALLOWED_MIME:
         # 部分客户端对 .wav 上传给 application/octet-stream，尝试按文件名推断
@@ -586,8 +545,7 @@ async def create_voice_multipart(
             mime = "audio/mpeg"
         else:
             raise HTTPException(400, f"不支持的音频类型 {mime or file.content_type}，MiMo 仅接受 mp3/wav")
-    if len(raw) * 4 / 3 > MAX_B64_LEN:
-        raise HTTPException(400, "音频样本 base64 后超过 10MB 限制")
+    raw = await _read_upload_limited(file, MAX_SAMPLE_BYTES)
     b64 = base64.b64encode(raw).decode()
     return await _create_voice(name, mime, b64)
 
@@ -629,99 +587,16 @@ async def delete_voice(voice_id: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Web 管理界面 + 配置接口
+# 启动自检
 # ---------------------------------------------------------------------------
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
 
 
-def _is_loopback_request(request: Request) -> bool:
-    """判断请求是否真的来自本机。
-
-    两道关：TCP 对端必须是回环地址，Host 头也必须是回环名。
-    只看 client.host 会被 DNS rebinding 绕过——攻击者域名解析到 127.0.0.1 时，
-    浏览器发出的请求对端就是回环，但 Host 头仍是 evil.example。
-    """
-    peer = (request.client.host if request.client else "") or ""
-    if peer.startswith("::ffff:"):
-        peer = peer[7:]
-    if peer not in LOOPBACK_HOSTS:
-        return False
-    host_name = (urlsplit(f"//{request.headers.get('host', '')}").hostname or "").lower()
-    return host_name in LOOPBACK_HOSTS
-
-
-@app.get("/api/bootstrap", include_in_schema=False)
-async def bootstrap(request: Request) -> JSONResponse:
-    """仅本机可用：把服务密钥交给本机页面，省掉首次打开时的手填。
-
-    局域网/IPv6 外部地址一律 403；返回体带 no-store，避免被中间缓存留存。
-    这是明确的取舍：本机上任何能读 HTTP 的进程都能拿到这把 key。
-    """
-    if not _is_loopback_request(request):
-        raise HTTPException(403, "该接口仅允许本机（127.0.0.1）访问")
-    return JSONResponse(
-        {"proxy_api_key": settings.proxy_api_key, "auth": bool(settings.proxy_api_key)},
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-class SettingsUpdate(BaseModel):
-    mimo_api_key: Optional[str] = None       # 传 "" 表示清除
-    proxy_api_key: Optional[str] = None      # 传 "" 表示关闭鉴权
-    base_url: Optional[str] = None
-    max_concurrency: Optional[int] = None
-
-
-@app.get("/api/settings", dependencies=[Depends(require_auth)])
-async def get_settings() -> dict[str, Any]:
-    return settings.public()
-
-
-@app.post("/api/settings", dependencies=[Depends(require_auth)])
-async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
-    await settings.save(req.model_dump(exclude_none=True))
-    return settings.public()
-
-
-@app.post("/api/test-connection", dependencies=[Depends(require_auth)])
-async def test_connection() -> dict[str, Any]:
-    """用一次最小合成验证 MiMo 密钥/上游地址是否可用（会计一次调用）。"""
-    payload = {
-        "model": "mimo-v2.5-tts",
-        "messages": [{"role": "assistant", "content": "你好。"}],
-        "audio": {"format": "wav", "voice": "mimo_default"},
-    }
-    t0 = time.time()
-    r = await upstream_post(f"{settings.base_url}/chat/completions", upstream_headers(), payload)
-    latency = int((time.time() - t0) * 1000)
-    if r.status_code != 200:
-        raise upstream_error(httpx.HTTPStatusError("", request=r.request, response=r))
-    try:
-        size = len(base64.b64decode(r.json()["choices"][0]["message"]["audio"]["data"]))
-    except (KeyError, IndexError, TypeError, ValueError):
-        size = 0
-    return {"ok": True, "latency_ms": latency, "audio_bytes": size, "upstream": settings.base_url}
-
-
-@app.get("/", include_in_schema=False)
-async def index_page() -> Response:
-    page = WEB_DIR / "index.html"
-    if not page.exists():
-        raise HTTPException(503, "缺少 web/index.html")
-    return FileResponse(page, media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "no-store"})
-
-
-@app.get("/favicon.ico", include_in_schema=False)
-async def favicon() -> Response:
-    return Response(status_code=204)
-
-
 def _ensure_safe_bind() -> None:
     """对外监听但没有服务密钥时，自动生成一把并写回 .env。
 
-    否则任何能连上端口的人都能用你的 MiMo 额度，还能改 /api/settings。
+    否则任何能连上端口的人都能用你的 MiMo 额度。
     仅本机监听（127.0.0.1 / localhost / ::1）时保持免鉴权的便利。
     """
     host = settings.host
@@ -730,13 +605,13 @@ def _ensure_safe_bind() -> None:
         return
     if os.environ.get("MIMO_PROXY_ALLOW_INSECURE") == "1":
         print("\n[警告] 正在对外监听且未设置 MIMO_PROXY_API_KEY，任何能访问该端口的人"
-              "都能调用并修改配置（已由 MIMO_PROXY_ALLOW_INSECURE=1 放行）\n")
+              "都能调用你的额度（已由 MIMO_PROXY_ALLOW_INSECURE=1 放行）\n")
         return
     token = "mtpk_" + secrets.token_urlsafe(24)
     settings.proxy_api_key = token
     os.environ["MIMO_PROXY_API_KEY"] = token
     try:
-        asyncio.run(settings.save({}))
+        mimoenv.write(ENV_FILE, {"MIMO_PROXY_API_KEY": token})
         saved = "已写入 " + str(ENV_FILE)
     except Exception as exc:  # 写盘失败也不阻断启动，至少本次运行是带鉴权的
         saved = "写回 .env 失败（%s），仅在本次运行生效" % exc
@@ -745,13 +620,24 @@ def _ensure_safe_bind() -> None:
     print("[安全] 监听 " + host + " 但没有设置 MIMO_PROXY_API_KEY，已自动生成服务密钥：")
     print("        " + token)
     print("        " + saved)
-    print("        调用方需带 Authorization: Bearer <上面的密钥>；"
-          "想关闭鉴权请仅监听 127.0.0.1")
+    print("        调用方需带 Authorization: Bearer <该密钥>；想关闭鉴权请仅监听 127.0.0.1")
     print(bar + "\n")
+
 
 
 if __name__ == "__main__":
     import uvicorn
 
     _ensure_safe_bind()
+    bar = "-" * 68
+    print(bar)
+    print("MiMo TTS Proxy " + app.version + "  （无 Web 界面，管理用 python mimoctl.py）")
+    print("  监听        http://" + settings.host + ":" + str(settings.port))
+    print("  上游        " + settings.base_url)
+    print("  鉴权        " + ("已开启（Bearer）" if settings.proxy_api_key else "未开启（建议仅监听 127.0.0.1）"))
+    print("  并发        " + str(settings.max_concurrency))
+    print("  ffmpeg      " + (_ffmpeg_path() or "未找到（只能输出 wav/pcm）"))
+    print("  配置        " + str(ENV_FILE))
+    print(bar)
     uvicorn.run(app, host=settings.host, port=settings.port)
+

@@ -1,4 +1,5 @@
 # 反代示例：把 https://tts.example.com 转到本机 127.0.0.1:8800
+# 服务没有 Web 管理界面，反代出去的只有 OpenAI 兼容 API；调用方仍需 Bearer 密钥。
 #
 # 要点：
 #   - proxy_read_timeout 要放大：TTS 是整段合成，长文本可能要几十秒
@@ -12,7 +13,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/tts.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/tts.example.com/privkey.pem;
 
-    client_max_body_size 20m;   # 上传音色样本（base64 后 ≤10MB，留余量）
+    client_max_body_size 12m;   # 与服务端上限一致；超出直接 413，不必让它读进内存
 
     location / {
         proxy_pass http://127.0.0.1:8800;
