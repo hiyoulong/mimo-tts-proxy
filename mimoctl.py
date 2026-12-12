@@ -40,6 +40,7 @@ VERSION = "1.2.0"
 DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
 PRESETS = ["mimo_default", "冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"]
 SERVICE_UNIT = "mimo-tts-proxy"
+_MENU_ARGS: argparse.Namespace | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -441,6 +442,151 @@ def cmd_restart(args) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 交互菜单：Windows 上双击 setup.bat 就进这里，不用记命令
+# ---------------------------------------------------------------------------
+
+
+def _mk(args, **kw) -> argparse.Namespace:
+    """菜单里调用各命令函数时用的参数壳子。"""
+    ns = argparse.Namespace(
+        env_file=getattr(args, "env_file", None),
+        service_url=getattr(args, "service_url", None),
+        yes=False,
+    )
+    for key, value in kw.items():
+        setattr(ns, key, value)
+    return ns
+
+
+def _ask(prompt: str) -> str:
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise SystemExit(0)
+
+
+def _run(fn, **kw) -> None:
+    """跑一个命令函数；它 die() 退出时不要让整个菜单也退出。"""
+    try:
+        fn(_mk(_MENU_ARGS, **kw))
+    except SystemExit:
+        pass
+    except Exception as exc:  # 单条命令出错不该炸掉菜单
+        print(f"✗ {exc}")
+
+
+def _banner(args) -> None:
+    conf = read_config(args)
+    health = probe_health(args)
+    if health:
+        state = f"运行中 v{health.get('version')}，音色 {health.get('voices')} 个"
+    else:
+        state = "未运行（配好后双击 start.bat 启动）"
+    print("\n" + "=" * 60)
+    print(f"  MiMo TTS Proxy 控制台 v{VERSION}")
+    print("=" * 60)
+    print(f"  MiMo Key    {mask(conf.get('MIMO_API_KEY', ''))}")
+    print(f"  调用方 Key  {mask(conf.get('MIMO_PROXY_API_KEY', ''))}")
+    print(f"  上游        {conf.get('MIMO_BASE_URL') or DEFAULT_BASE_URL}")
+    print(f"  服务        {state}")
+    print("-" * 60)
+
+
+def cmd_menu(args) -> None:
+    global _MENU_ARGS
+    _MENU_ARGS = args
+    while True:
+        _banner(args)
+        print("  1) 设置 MiMo 官方 Key（合成要用它）")
+        print("  2) 设置调用方 Key（别人调你的服务时用）")
+        print("  3) 修改上游地址 / 并发")
+        print("  4) 音色：查看列表")
+        print("  5) 音色：上传样本注册")
+        print("  6) 音色：删除")
+        print("  7) 测试：能不能合成（花一次额度）")
+        print("  8) 合成一段语音到文件")
+        print("  9) 环境自检")
+        print("  0) 退出")
+        choice = _ask("\n请选择 [0-9]: ")
+
+        if choice in ("0", "q", "Q", ""):
+            print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
+            return
+
+        if choice == "1":
+            print("\n在 MiMo 平台的控制台里复制 API Key，粘贴到这里（输入内容会显示）。")
+            value = _ask("MiMo Key: ")
+            if value:
+                _run(cmd_key_set_mimo, value=value)
+
+        elif choice == "2":
+            print("\n调用方 Key 是给别的设备/应用调用这个代理时用的。")
+            print("  回车 = 自动生成 32 位随机密钥（推荐）")
+            print("  或直接粘贴一把你自己的")
+            value = _ask("调用方 Key: ")
+            _run(cmd_key_set_proxy, value=value or None)
+
+        elif choice == "3":
+            conf = read_config(args)
+            print(f"\n当前上游：{conf.get('MIMO_BASE_URL') or DEFAULT_BASE_URL}")
+            print("直接回车 = 不改上游，只改并发")
+            url = _ask("新的上游地址: ")
+            if url:
+                _run(cmd_upstream_set, url=url, allow_host=None)
+            conc = _ask(f"并发（当前 {conf.get('MIMO_MAX_CONCURRENCY') or '1'}，回车跳过）: ")
+            if conc.isdigit():
+                _run(cmd_concurrency, value=int(conc))
+
+        elif choice == "4":
+            print()
+            _run(cmd_voices_list)
+
+        elif choice == "5":
+            print("\n把 mp3/wav 文件直接拖进这个窗口回车，或手打完整路径。")
+            path = _ask("音频文件: ").strip('"')
+            if path:
+                name = _ask("音色名字（回车 = 用自动 id）: ")
+                _run(cmd_voices_add, file=path, name=name or None)
+
+        elif choice == "6":
+            print()
+            _run(cmd_voices_list)
+            vid = _ask("\n要删除的音色 id（回车取消）: ")
+            if vid:
+                if _ask(f"确认删除 {vid}？输入 yes 确认: ") == "yes":
+                    _run(cmd_voices_rm, voice_id=vid)
+                else:
+                    print("已取消")
+
+        elif choice == "7":
+            print()
+            _run(cmd_test, voice=None)
+
+        elif choice == "8":
+            text = _ask("\n要合成的文本: ")
+            if text:
+                voice = _ask("音色（回车 = mimo_default；也可填已注册的名字或 id）: ")
+                fmt = _ask("格式 mp3/wav（回车 = mp3）: ").lower() or "mp3"
+                out = _ask("保存到文件（回车 = mimo_out.<格式>）: ")
+                _run(cmd_say, text=text, voice=voice or None, format=fmt,
+                     out=out or None, instructions=None)
+
+        elif choice == "9":
+            print()
+            try:
+                cmd_doctor(_mk(args))
+            except SystemExit:
+                pass
+
+        else:
+            print("没有这个选项")
+            continue
+
+        _ask("\n回车返回菜单…")
+
+
+# ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
 
@@ -503,6 +649,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-i", "--instructions", help="风格指令，例如「用平静的语气说」")
     s.set_defaults(func=cmd_say)
 
+    sub.add_parser("menu", parents=[common], help="交互菜单（Windows 上双击 setup.bat 就是它）").set_defaults(func=cmd_menu)
     sub.add_parser("doctor", parents=[common], help="环境自检").set_defaults(func=cmd_doctor)
     rr = sub.add_parser("restart", parents=[common], help="重启服务（systemd）")
     rr.add_argument("--unit", default=SERVICE_UNIT)
