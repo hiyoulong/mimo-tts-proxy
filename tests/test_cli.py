@@ -84,6 +84,11 @@ def cli(argv: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):   # Windows 控制台默认 GBK，✓/✗ 会直接抛异常
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
     runner = Runner()
     tmp = runner.tmp
     mock_port, proxy_port = free_port(), free_port()
