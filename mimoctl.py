@@ -507,12 +507,29 @@ def cmd_menu(args) -> None:
         print("  7) 测试：能不能合成（花一次额度）")
         print("  8) 合成一段语音到文件")
         print("  9) 环境自检")
+        if os.name == "nt":
+            print("  s) 启动服务（另开一个窗口跑 start.bat）")
         print("  0) 退出")
         choice = _ask("\n请选择 [0-9]: ")
 
         if choice in ("0", "q", "Q", ""):
             print("再见。改过配置记得重启服务：关掉 start.bat 窗口再双击一次。")
             return
+
+        if os.name == "nt" and choice in ("s", "S"):
+            import subprocess
+            subprocess.Popen(["cmd", "/c", "start", "", "start.bat"], cwd=str(Path(__file__).parent))
+            print("已在新窗口启动服务。等它打出「Uvicorn running on ...」再回来操作。")
+            _ask("\n回车返回菜单…")
+            continue
+
+        # 音色管理 / 测试 / 合成都要先有服务在跑
+        if choice in ("4", "5", "6", "7", "8") and probe_health(args) is None:
+            print("\n服务没在运行，这几项要先起服务：")
+            print("  Windows：双击 start.bat（或按 s 让我帮你开一个窗口）")
+            print("  Linux：  ./start.sh   或   systemctl --user start " + SERVICE_UNIT)
+            _ask("\n回车返回菜单…")
+            continue
 
         if choice == "1":
             print("\n在 MiMo 平台的控制台里复制 API Key，粘贴到这里（输入内容会显示）。")
